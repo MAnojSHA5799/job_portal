@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import { supabase } from '@/lib/supabase';
+import fs from 'fs';
+import path from 'path';
 
 export async function POST(req: Request) {
   try {
@@ -32,17 +34,19 @@ export async function POST(req: Request) {
 
     // 2. Upload Resume if exists
     let resumeUrl = null;
-    if (resume) {
-      const fileName = `${Date.now()}_${resume.name.replace(/[^a-zA-Z0-9.]/g, '_')}`;
-      const { data: uploadData, error: uploadError } = await supabase.storage
-        .from('resumes')
-        .upload(fileName, resume);
-
-      if (!uploadError) {
-        const { data: publicData } = supabase.storage
-          .from('resumes')
-          .getPublicUrl(fileName);
-        resumeUrl = publicData.publicUrl;
+    if (resume && typeof resume === 'object' && 'arrayBuffer' in resume) {
+      try {
+        const cleanName = resume.name ? resume.name.replace(/[^a-zA-Z0-9.]/g, '_') : 'resume.pdf';
+        const fileName = `${Date.now()}_${cleanName}`;
+        const uploadsDir = path.join(process.cwd(), 'public', 'uploads', 'resumes');
+        if (!fs.existsSync(uploadsDir)) {
+          fs.mkdirSync(uploadsDir, { recursive: true });
+        }
+        const bytes = await resume.arrayBuffer();
+        fs.writeFileSync(path.join(uploadsDir, fileName), Buffer.from(bytes));
+        resumeUrl = `/uploads/resumes/${fileName}`;
+      } catch (uploadErr) {
+        console.error('Failed to save resume locally:', uploadErr);
       }
     }
 

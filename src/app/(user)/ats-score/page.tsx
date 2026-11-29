@@ -355,32 +355,44 @@ Reply with ONLY a JSON object: { "isResume": true/false, "reason": "short explan
       // 1. Upload file if exists
       let fileUrl = "";
       if (file) {
-        // Sanitize filename: remove spaces and special characters
-        const cleanName = file.name.replace(/[^a-zA-Z0-9.]/g, '_');
-        const fileName = `${Date.now()}_${cleanName}`;
-        const filePath = fileName; // No folder prefix to avoid path issues
-
-        const { error: uploadError } = await supabase.storage
-          .from('resumes')
-          .upload(filePath, file, {
-            cacheControl: '3600',
-            upsert: false
+        try {
+          const uploadData = new FormData();
+          uploadData.append('file', file);
+          uploadData.append('bucket', 'resumes');
+          const uploadRes = await fetch('/api/upload', {
+            method: 'POST',
+            body: uploadData,
           });
-
-        if (uploadError) {
-          console.error("Upload error details:", uploadError);
-          // If bucket doesn't exist, warn the user but we might continue if we have text
-          if (uploadError.message.includes("not found")) {
-            console.warn("Storage bucket 'resumes' not found. Please create it in Supabase dashboard.");
+          const json = await uploadRes.json();
+          if (json.success && json.url) {
+            fileUrl = json.url;
+            console.log("File uploaded successfully locally:", fileUrl);
           }
-        } else {
-          const { data } = supabase.storage
-            .from('resumes')
-            .getPublicUrl(filePath);
+        } catch (localUploadErr) {
+          console.warn("Local upload failed, trying fallback:", localUploadErr);
+        }
 
-          if (data?.publicUrl) {
-            fileUrl = data.publicUrl;
-            console.log("File uploaded successfully:", fileUrl);
+        if (!fileUrl) {
+          // Sanitize filename: remove spaces and special characters
+          const cleanName = file.name.replace(/[^a-zA-Z0-9.]/g, '_');
+          const fileName = `${Date.now()}_${cleanName}`;
+          const filePath = fileName;
+
+          const { error: uploadError } = await supabase.storage
+            .from('resumes')
+            .upload(filePath, file, {
+              cacheControl: '3600',
+              upsert: false
+            });
+
+          if (!uploadError) {
+            const { data } = supabase.storage
+              .from('resumes')
+              .getPublicUrl(filePath);
+
+            if (data?.publicUrl) {
+              fileUrl = data.publicUrl;
+            }
           }
         }
       }

@@ -114,21 +114,29 @@ export function CompanyForm({
       const file = event.target.files?.[0];
       if (!file) return;
 
-      const fileExt = file.name.split('.').pop();
-      const fileName = `${Math.random()}.${fileExt}`;
-      const filePath = `company-logos/${fileName}`;
+      const uploadData = new FormData();
+      uploadData.append('file', file);
+      uploadData.append('bucket', 'companies');
+      uploadData.append('folder', 'logos');
 
-      const { error: uploadError } = await supabase.storage
-        .from('banners')
-        .upload(filePath, file);
+      let res = await fetch('/api/admin/upload', {
+        method: 'POST',
+        body: uploadData,
+      });
 
-      if (uploadError) throw uploadError;
+      if (!res.ok) {
+        res = await fetch('/api/upload', {
+          method: 'POST',
+          body: uploadData,
+        });
+      }
 
-      const { data } = supabase.storage
-        .from('banners')
-        .getPublicUrl(filePath);
+      const data = await res.json();
+      if (!data.success || !data.url) {
+        throw new Error(data.error || 'Upload failed');
+      }
 
-      setCurrentCompany({ ...currentCompany, logo_url: data.publicUrl });
+      setCurrentCompany({ ...currentCompany, logo_url: data.url });
     } catch (error: any) {
       alert('Error uploading logo: ' + error.message);
     } finally {

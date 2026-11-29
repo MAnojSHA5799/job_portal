@@ -21,21 +21,19 @@ export default function EditIndustryPage() {
       const file = event.target.files?.[0];
       if (!file) return;
 
-      const fileExt = file.name.split('.').pop();
-      const fileName = `${Math.random()}.${fileExt}`;
-      const filePath = `industry-logos/${fileName}`;
+      const uploadData = new FormData();
+      uploadData.append('file', file);
+      uploadData.append('bucket', 'industry-logos');
+      const res = await fetch('/api/upload', {
+        method: 'POST',
+        body: uploadData,
+      });
+      const data = await res.json();
+      if (!data.success || !data.url) {
+        throw new Error(data.error || 'Upload failed');
+      }
 
-      const { error: uploadError } = await supabase.storage
-        .from('banners')
-        .upload(filePath, file);
-
-      if (uploadError) throw uploadError;
-
-      const { data } = supabase.storage
-        .from('banners')
-        .getPublicUrl(filePath);
-
-      setIndustryData({ ...industryData, logo_url: data.publicUrl });
+      setIndustryData({ ...industryData, logo_url: data.url });
     } catch (error: any) {
       alert('Error uploading logo: ' + error.message);
     } finally {
