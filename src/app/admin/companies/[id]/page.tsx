@@ -57,6 +57,7 @@ export default function CompanyJobsPage({ params }: { params: Promise<{ id: stri
   const [jobs, setJobs] = useState<Job[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
+  const [dateRange, setDateRange] = useState({ start: '', end: '' });
   const [viewingJob, setViewingJob] = useState<Job | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [totalCount, setTotalCount] = useState(0);
@@ -65,7 +66,7 @@ export default function CompanyJobsPage({ params }: { params: Promise<{ id: stri
 
   useEffect(() => {
     fetchCompanyData();
-  }, [resolvedParams.id, currentPage, searchQuery]);
+  }, [resolvedParams.id, currentPage, searchQuery, dateRange]);
 
   const fetchCompanyData = async () => {
     if (!resolvedParams.id) return;
@@ -91,6 +92,16 @@ export default function CompanyJobsPage({ params }: { params: Promise<{ id: stri
       // Apply Search
       if (searchQuery) {
         query = query.or(`title.ilike.%${searchQuery}%,location.ilike.%${searchQuery}%`);
+      }
+
+      // Apply Created Date Filter (local timezone boundaries converted to UTC ISO)
+      if (dateRange.start) {
+        const startIso = new Date(`${dateRange.start}T00:00:00`).toISOString();
+        query = query.gte('created_at', startIso);
+      }
+      if (dateRange.end) {
+        const endIso = new Date(`${dateRange.end}T23:59:59.999`).toISOString();
+        query = query.lte('created_at', endIso);
       }
 
       // Apply Pagination
@@ -189,7 +200,65 @@ export default function CompanyJobsPage({ params }: { params: Promise<{ id: stri
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+             <button
+               type="button"
+               onClick={() => {
+                 const now = new Date();
+                 const yyyy = now.getFullYear();
+                 const mm = String(now.getMonth() + 1).padStart(2, '0');
+                 const dd = String(now.getDate()).padStart(2, '0');
+                 const todayStr = `${yyyy}-${mm}-${dd}`;
+                 setDateRange({ start: todayStr, end: todayStr });
+                 setCurrentPage(1);
+               }}
+               className="h-12 px-4 rounded-2xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-600 text-xs font-extrabold uppercase tracking-wider transition-all shadow-sm cursor-pointer"
+             >
+               Today
+             </button>
+
+             <div className="flex items-center gap-2 bg-white px-4 h-12 rounded-2xl border border-gray-200 shadow-sm">
+               <Calendar className="w-4 h-4 text-gray-400 shrink-0" />
+               <input
+                 type="date"
+                 aria-label="Created from date"
+                 value={dateRange.start}
+                 onChange={(e) => {
+                   const val = e.target.value;
+                   setDateRange(prev => ({
+                     start: val,
+                     end: prev.end || val
+                   }));
+                   setCurrentPage(1);
+                 }}
+                 className="bg-transparent border-0 text-xs font-bold text-gray-900 focus:ring-0 outline-none p-0 cursor-pointer"
+               />
+               <span className="text-gray-300 text-xs font-black">-</span>
+               <input
+                 type="date"
+                 aria-label="Created to date"
+                 value={dateRange.end}
+                 onChange={(e) => {
+                   setDateRange(prev => ({ ...prev, end: e.target.value }));
+                   setCurrentPage(1);
+                 }}
+                 className="bg-transparent border-0 text-xs font-bold text-gray-900 focus:ring-0 outline-none p-0 cursor-pointer"
+               />
+               {(dateRange.start || dateRange.end) && (
+                 <button
+                   type="button"
+                   onClick={() => {
+                     setDateRange({ start: '', end: '' });
+                     setCurrentPage(1);
+                   }}
+                   title="Clear date filter"
+                   className="ml-1 text-gray-400 hover:text-rose-500 transition-colors cursor-pointer"
+                 >
+                   <X className="w-4 h-4" />
+                 </button>
+               )}
+             </div>
+
              <Button 
                variant="outline" 
                className="h-12 px-6 rounded-2xl border-gray-200 bg-white hover:bg-gray-50 font-bold text-gray-700 shadow-sm"
@@ -322,6 +391,9 @@ export default function CompanyJobsPage({ params }: { params: Promise<{ id: stri
                              <span className="text-[11px] font-semibold text-gray-500 flex items-center gap-1.5">
                                 <Calendar className="w-3 h-3" />
                                 {job.date_posted || 'Recently'}
+                             </span>
+                             <span className="text-[10px] font-medium text-gray-400">
+                                Saved: {new Date(job.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
                              </span>
                              <div>
                                 <Badge className={cn(

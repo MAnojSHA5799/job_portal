@@ -28,7 +28,7 @@ import { ApplyButton } from '@/components/ApplyButton';
 import { Banner } from '@/components/Banner';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { getProxiedImageUrl } from '@/lib/utils';
+import { getProxiedImageUrl, interleaveJobsByCompany } from '@/lib/utils';
 import { SearchableSelect } from '@/components/SearchableSelect';
 
 const BRANDS = [
@@ -161,17 +161,21 @@ export default function HomePage() {
         .order('created_at', { ascending: false });
 
       if (error) throw error;
-      setJobs(data || []);
+      setJobs(interleaveJobsByCompany(data || []));
       setTotalJobs(data?.length || 0);
 
-      // Fetch Unique Company Logos
+      // Fetch All Company Logos from DB
       const { data: compData } = await supabase
         .from('companies')
         .select('name, logo_url')
         .not('logo_url', 'is', null)
-        .limit(15);
+        .neq('logo_url', '')
+        .order('name');
 
-      setDbCompanies(compData || []);
+      const validCompanies = (compData || []).filter(
+        (c: any) => c.logo_url && typeof c.logo_url === 'string' && c.logo_url.trim() !== ''
+      );
+      setDbCompanies(validCompanies);
 
       // Fetch Popular Companies (latest added companies)
       const { data: popCompData } = await supabase
@@ -584,13 +588,16 @@ export default function HomePage() {
                 <div>
                   <p className="text-[10px] mt-3 font-bold text-gray-400 uppercase tracking-widest mb-3">Trusted by 1000+ enterprises and 7 lakh+ MSMEs for hiring</p>
                   <div className="relative overflow-hidden w-full h-16">
-                    <div className="flex items-center gap-12 animate-infinite-scroll whitespace-nowrap absolute left-0 top-0 h-full">
-                      {[...dbCompanies, ...dbCompanies, ...dbCompanies].map((company, i) => (
+                    <div 
+                      className="flex items-center gap-12 animate-infinite-scroll whitespace-nowrap absolute left-0 top-0 h-full hover:[animation-play-state:paused]"
+                      style={{ animationDuration: `${Math.max(15, Math.round(dbCompanies.length * 0.75))}s` }}
+                    >
+                      {[...dbCompanies, ...dbCompanies].map((company, i) => (
                         <img
                           key={`${company.name}-${i}`}
                           src={getProxiedImageUrl(company.logo_url)}
                           alt={company.name}
-                          className="h-8 w-auto object-contain inline-block"
+                          className="h-8 w-auto max-w-[120px] object-contain inline-block shrink-0"
                           style={{ filter: 'none', opacity: 1 }}
                           onError={(e) => (e.target as HTMLImageElement).style.display = 'none'}
                         />

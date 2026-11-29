@@ -43,3 +43,50 @@ export function getProxiedImageUrl(url: string | null | undefined) {
     return url;
   }
 }
+
+/**
+ * Interleaves jobs in round-robin order by company so consecutive jobs
+ * are from different companies instead of clustering one company together.
+ */
+export function interleaveJobsByCompany<
+  T extends { id: string; company_id?: string | null; companies?: { id?: string; name?: string | null } | null }
+>(jobsList: T[]): T[] {
+  if (!jobsList || jobsList.length <= 1) return jobsList;
+
+  const buckets = new Map<string, T[]>();
+  for (const job of jobsList) {
+    const companyKey =
+      job.company_id ||
+      job.companies?.id ||
+      job.companies?.name?.trim().toLowerCase() ||
+      job.id;
+    let bucket = buckets.get(companyKey);
+    if (!bucket) {
+      bucket = [];
+      buckets.set(companyKey, bucket);
+    }
+    bucket.push(job);
+  }
+
+  const queue = Array.from(buckets.values());
+  const result: T[] = [];
+  let index = 0;
+
+  while (queue.length > 0) {
+    const bucket = queue[index];
+    const nextJob = bucket.shift();
+    if (nextJob) {
+      result.push(nextJob);
+    }
+    if (bucket.length === 0) {
+      queue.splice(index, 1);
+      if (queue.length > 0) {
+        index = index % queue.length;
+      }
+    } else {
+      index = (index + 1) % queue.length;
+    }
+  }
+
+  return result;
+}

@@ -49,7 +49,16 @@ async function callOpenAI(body: object): Promise<any> {
 
   if (!response.ok) {
     const errText = await response.text();
-    throw new Error(`OpenAI API error ${response.status}: ${errText}`);
+    let errMsg = `OpenAI API error (${response.status})`;
+    try {
+      const parsed = JSON.parse(errText);
+      if (parsed.error?.message) {
+        errMsg = parsed.error.message;
+      } else if (parsed.error) {
+        errMsg = typeof parsed.error === 'string' ? parsed.error : JSON.stringify(parsed.error);
+      }
+    } catch {}
+    throw new Error(errMsg);
   }
 
   const data = await response.json();
@@ -292,7 +301,9 @@ No markdown, no explanation, no preamble.
 }`;
 
   const aiResult = await callOpenAI({
-    model: 'gpt-4o',
+    model: 'gpt-4o-mini',
+    max_tokens: 2500,
+    temperature: 0,
     response_format: { type: 'json_object' },
     messages: [
       { role: 'system', content: systemPrompt },
@@ -312,7 +323,7 @@ employment_type_raw: ${job.job_type || ''}
 experience_raw: ${job.experience_level || ''}
 date_scraped: ${job.date_posted || new Date().toISOString().split('T')[0]}
 company_website: ${company.website || 'https://www.hiringstores.com'}
-raw_description: ${job.description || ''}`,
+raw_description: ${(job.description || '').slice(0, 800)}`,
       },
     ],
   });
@@ -403,7 +414,9 @@ No markdown, no explanation, no preamble.
 }`;
 
   const aiResult = await callOpenAI({
-    model: 'gpt-4o',
+    model: 'gpt-4o-mini',
+    max_tokens: 2000,
+    temperature: 0,
     response_format: { type: 'json_object' },
     messages: [
       { role: 'system', content: systemPrompt },
@@ -414,7 +427,7 @@ Company Name: ${company.name || ''}
 Industry: ${company.industry || ''}
 Location: ${company.location || ''}
 Website: ${company.website || ''}
-Description: ${company.description || ''}`,
+Description: ${(company.description || '').slice(0, 600)}`,
       },
     ],
   });

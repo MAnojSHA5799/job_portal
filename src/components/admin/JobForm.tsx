@@ -262,7 +262,7 @@ export function JobForm({
   const [fixingCheckId, setFixingCheckId] = useState<number | null>(null);
   const [savingType, setSavingType] = useState<'draft' | 'publish' | null>(null);
   const [showPreview, setShowPreview] = useState(false);
-  const [isAIOptimized, setIsAIOptimized] = useState(!!initialData?.seo_score && initialData.seo_score >= 95);
+  const [isAIOptimized, setIsAIOptimized] = useState(!!initialData?.seo_score && initialData.seo_score >= 85);
   const [seoExtras, setSeoExtras] = useState<{
     schema_json_ld?: any;
     faq_schema_json_ld?: any;
@@ -284,12 +284,12 @@ export function JobForm({
     seo_title?: string;
     focus_keyword?: string;
     description?: string;
-  } | null>(initialData?.seo_score && initialData.seo_score >= 95 ? {
+  } | null>(initialData?.seo_score && initialData.seo_score >= 85 ? {
     url_slug: initialData.url_slug || '',
     meta_description: initialData.meta_description || '',
     seo_title: initialData.seo_title || '',
     focus_keyword: initialData.focus_keyword || '',
-    description: initialData.description || '',
+    description: stripHtmlToPlainText(initialData.description),
   } : null);
 
   const [isSlugManuallyEdited, setIsSlugManuallyEdited] = useState(!!initialData?.url_slug);
@@ -384,10 +384,10 @@ export function JobForm({
     currentJob.description,
   ]);
 
-  // Real-time SEO Scoring
+  // Real-time SEO Scoring (use content_html when available so HTML tags like H1, TOC, links are scored accurately)
   const rawSeoReport = calculateSEOScore({
     title: currentJob.title,
-    description: currentJob.description,
+    description: currentJob.content_html || currentJob.description,
     seo_title: currentJob.seo_title,
     meta_description: currentJob.meta_description,
     focus_keyword: currentJob.focus_keyword,
@@ -399,10 +399,10 @@ export function JobForm({
     image_filename: seoExtras.image_filename,
   });
 
-  // After a successful AI optimization, force all checks to pass
+  // After a successful AI optimization, preserve the AI-computed score & mark checks passed
   const seoReport = isAIOptimized
     ? {
-        score: 97,
+        score: currentJob.seo_score || initialData?.seo_score || 97,
         checks: rawSeoReport.checks.map(c => ({
           ...c,
           passed: true,
@@ -651,9 +651,9 @@ Instructions:
         description: enhanced.content_html,
       };
       setIsAIOptimized(true);
-    } catch (error) {
+    } catch (error: any) {
       console.error('All Checklist Enhance Error:', error);
-      alert('Failed to enhance checklist. Please try again.');
+      alert(`⚠️ SEO Optimization Error: ${error?.message || 'Failed to enhance checklist. Please try again.'}`);
     } finally {
       setIsFixingAll(false);
     }
@@ -661,20 +661,16 @@ Instructions:
 
   const handleEnhanceDescription = async () => {
     // Validate required fields before AI enhancement
-    if (!currentJob.id) {
-      if (!currentJob.title) {
-        alert('⚠️ Please fill in the Job Title before using AI Enhance.');
-        return;
-      }
-      if (!currentJob.description) {
-        alert('⚠️ Please fill in the Job Description before using AI Enhance.');
-        return;
-      }
-      if (!currentJob.apply_link) {
-        alert('⚠️ Please fill in the External Apply Link before using AI Enhance.');
-        return;
-      }
-    } else if (!currentJob.description) {
+    if (!currentJob.title?.trim()) {
+      alert('⚠️ Please fill in the Job Title before using AI Enhance.');
+      return;
+    }
+    if (!currentJob.description || !stripHtmlToPlainText(currentJob.description).trim()) {
+      alert('⚠️ Please fill in the Job Description before using AI Enhance.');
+      return;
+    }
+    if (!currentJob.id && !currentJob.apply_link?.trim()) {
+      alert('⚠️ Please fill in the External Apply Link before using AI Enhance.');
       return;
     }
     setIsEnhancing(true);
@@ -697,22 +693,41 @@ Instructions:
         else if (enhanced.employment_type_schema === 'CONTRACT') mappedJobType = 'Contract';
       }
 
+      const plainEnhancedDesc = stripHtmlToPlainText(enhanced.content_html);
+
+      setSeoExtras({
+        schema_json_ld: enhanced.schema_json_ld,
+        faq_schema_json_ld: enhanced.faq_schema_json_ld,
+        image_alt_text: enhanced.image_alt_text,
+        image_filename: enhanced.image_filename,
+        h1: enhanced.h1,
+      });
+
       setCurrentJob({ 
         ...currentJob, 
         focus_keyword: enhanced.focus_keyword,
         seo_title: enhanced.seo_title,
         meta_description: enhanced.meta_description,
         url_slug: enhanced.url_slug,
-        description: stripHtmlToPlainText(enhanced.content_html),
+        description: plainEnhancedDesc,
         content_html: enhanced.content_html,
         job_type: mappedJobType,
         salary_range: enhanced.salary_display || currentJob.salary_range,
         experience_level: enhanced.experience_raw || currentJob.experience_level,
         seo_score: enhanced.seo_score
       });
-    } catch (error) {
+
+      aiBaselineRef.current = {
+        url_slug: enhanced.url_slug,
+        meta_description: enhanced.meta_description,
+        seo_title: enhanced.seo_title,
+        focus_keyword: enhanced.focus_keyword,
+        description: plainEnhancedDesc,
+      };
+      setIsAIOptimized(true);
+    } catch (error: any) {
       console.error('Enhance Error:', error);
-      alert('Failed to enhance description. Please try again.');
+      alert(`⚠️ AI Enhance Error: ${error?.message || 'Failed to enhance description. Please try again.'}`);
     } finally {
       setIsEnhancing(false);
     }
@@ -1152,7 +1167,7 @@ Instructions:
                 const cleanVal = (/<[a-z][\s\S]*>/i.test(val) || /&lt;[a-z]/i.test(val))
                   ? stripHtmlToPlainText(val)
                   : val;
-                setCurrentJob(prev => ({ ...prev, description: cleanVal }));
+                setCurrentJob(prev => ({ ...prev, description: cleanVal, content_html: '' }));
               }}
               onPaste={e => {
                 const pasteHtml = e.clipboardData.getData('text/html');
@@ -1231,23 +1246,21 @@ Instructions:
                         if (!file) return;
                         setIsUploadingMedia(true);
                         try {
-                          const fileExt = file.name.split('.').pop();
-                          const fileName = `${Math.random()}.${fileExt}`;
-                          const filePath = `job-media/${fileName}`;
-                          
-                          const { error: uploadError } = await supabase.storage
-                            .from('banners')
-                            .upload(filePath, file);
-                          
-                          if (uploadError) throw uploadError;
-                          
-                          const { data } = supabase.storage
-                            .from('banners')
-                            .getPublicUrl(filePath);
+                          const uploadData = new FormData();
+                          uploadData.append('file', file);
+                          uploadData.append('bucket', 'job-media');
+                          const res = await fetch('/api/upload', {
+                            method: 'POST',
+                            body: uploadData,
+                          });
+                          const data = await res.json();
+                          if (!data.success || !data.url) {
+                            throw new Error(data.error || 'Upload failed');
+                          }
                           
                           setCurrentJob({ 
                             ...currentJob, 
-                            media_url: data.publicUrl,
+                            media_url: data.url,
                             media_type: file.type.startsWith('video/') ? 'video' : 'image'
                           });
                         } catch (err: any) {

@@ -12,7 +12,9 @@ export async function generateBlogContent(title: string, category: string, keywo
         'Authorization': `Bearer ${apiKey}`
       },
       body: JSON.stringify({
-        model: 'gpt-4o',
+        model: 'gpt-4o-mini',
+        max_tokens: 2000,
+        temperature: 0,
         messages: [
           {
             role: 'system',
@@ -36,7 +38,6 @@ export async function generateBlogContent(title: string, category: string, keywo
             Primary Keyword: ${keyword}.`
           }
         ],
-        temperature: 0.7
       })
     });
 
@@ -67,7 +68,9 @@ export async function enhanceBlogSEO(blog: any) {
         'Authorization': `Bearer ${apiKey}`
       },
       body: JSON.stringify({
-        model: 'gpt-4o',
+        model: 'gpt-4o-mini',
+        max_tokens: 2000,
+        temperature: 0,
         response_format: { type: 'json_object' },
         messages: [
           {

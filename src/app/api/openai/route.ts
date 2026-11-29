@@ -2,9 +2,9 @@ import { NextResponse } from 'next/server';
 
 export async function POST(req: Request) {
   try {
-    const { model, messages, response_format } = await req.body ? await req.json() : {};
+    const { model, messages, response_format, max_tokens, temperature } = await req.body ? await req.json() : {};
     
-    const apiKey = process.env.NEXT_PUBLIC_OPENAI_API_KEY || process.env.OPENAI_API_KEY;
+    const apiKey = process.env.OPENAI_API_KEY || process.env['NEXT_PUBLIC_OPENAI_API_KEY'];
     
     if (!apiKey) {
       return NextResponse.json({ error: 'OpenAI API key not configured on server' }, { status: 500 });
@@ -20,7 +20,8 @@ export async function POST(req: Request) {
         model: model || 'gpt-4o-mini',
         messages,
         response_format,
-        max_tokens: 4096,
+        max_tokens: max_tokens || 4096,
+        ...(temperature !== undefined ? { temperature } : {}),
       })
     });
 
@@ -29,6 +30,7 @@ export async function POST(req: Request) {
     // Log the raw OpenAI response to help with debugging
     if (data.error) {
       console.error('❌ OpenAI API Error:', JSON.stringify(data.error, null, 2));
+      return NextResponse.json(data, { status: response.status || 400 });
     } else if (data.choices?.[0]?.finish_reason === 'length') {
       console.warn('⚠️ OpenAI response was cut off due to token limit.');
     }

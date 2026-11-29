@@ -42,6 +42,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
 import { enhanceJobSEO } from '@/lib/seo-enhancer';
+import { stripHtmlToPlainText } from '@/components/admin/JobForm';
 
 interface Job {
   id: string;
@@ -62,6 +63,10 @@ interface Job {
   url_slug: string | null;
   created_at: string;
   seo_score?: number;
+  focus_keyword?: string | null;
+  seo_title?: string | null;
+  meta_description?: string | null;
+  content_html?: string | null;
   companies: {
     name: string;
     url_slug: string | null;
@@ -435,71 +440,115 @@ export default function JobsQueue() {
     }
   };
 
-  const handleBulkEnhance = async () => {
-    // Filter jobs that need enhancement (score < 70)
-    const jobsToEnhance = jobs.filter(j => (j.seo_score || 0) < 70);
-    
-    if (!jobsToEnhance.length) {
-      alert('All jobs on this page already have a satisfactory SEO score (70+).');
+  const handleBulkEnhance = async (specificIds?: string[]) => {
+    // If specificIds are passed, enhance those. Otherwise, select and enhance ALL visible jobs on current page
+    let targetJobs: Job[] = [];
+
+    if (specificIds && specificIds.length > 0) {
+      targetJobs = jobs.filter(j => specificIds.includes(j.id));
+    } else {
+      // "click krte hi jitne job page me dikh rhe hai wo select ho jaye fir same sabhi jobs k fix kre"
+      const allPageIds = new Set(jobs.map(j => j.id));
+      setSelectedIds(allPageIds);
+      targetJobs = [...jobs];
+    }
+
+    if (!targetJobs.length) {
+      showToast('No jobs available to enhance on this page.', 'warning');
       return;
     }
 
-    if (!confirm(`Found ${jobsToEnhance.length} jobs needing optimization (Score < 70). Do you want to AI Enhance them?`)) return;
+    if (!confirm(`Are you sure you want to AI Enhance ${targetJobs.length} job(s) visible on this page?`)) {
+      return;
+    }
 
     setIsBulkEnhancing(true);
-    setEnhancingProgress({ current: 0, total: jobsToEnhance.length });
+    setEnhancingProgress({ current: 0, total: targetJobs.length });
     setEnhancingJobIds(new Set());
 
+    let successCount = 0;
+    let failCount = 0;
+
     try {
-      // Process in small batches to avoid rate limits and keep it fast
-      const batchSize = 2; 
-      for (let i = 0; i < jobsToEnhance.length; i += batchSize) {
-        const batch = jobsToEnhance.slice(i, i + batchSize);
-        
-        // Mark these IDs as enhancing
-        setEnhancingJobIds(prev => {
-          const next = new Set(prev);
-          batch.forEach(j => next.add(j.id));
-          return next;
-        });
+      for (const job of targetJobs) {
+        // Mark current job as enhancing for row spinner
+        setEnhancingJobIds(prev => new Set(prev).add(job.id));
 
-        await Promise.all(batch.map(async (job) => {
-          try {
-            const enhancedData = await enhanceJobSEO(job, job.companies || { name: 'Gethyrd' });
-            console.log(`Enhanced data for job ${job.id}:`, enhancedData);
-            
-            const { error } = await supabase
-              .from('jobs')
-              .update({
-                ...enhancedData,
-                is_approved: true,
-                created_at: new Date().toISOString(),
-                date_posted: new Date().toISOString().split('T')[0]
-              })
-              .eq('id', job.id);
-
-            if (error) throw error;
-          } catch (err) {
-            console.error(`Error enhancing job ${job.id}:`, err);
-          } finally {
-            setEnhancingProgress(prev => ({ ...prev, current: prev.current + 1 }));
-            setEnhancingJobIds(prev => {
-              const next = new Set(prev);
-              next.delete(job.id);
-              return next;
-            });
+        try {
+          const plainDesc = stripHtmlToPlainText(job.description || '');
+          if (!job.title?.trim() || !plainDesc.trim()) {
+            console.warn(`[AI Enhance] Skipping job ${job.id} (${job.title}) - missing title or description`);
+            failCount++;
+            continue;
           }
-        }));
+
+          // Company data resolution matching JobForm.tsx
+          const selectedCompany = companies.find(c => c.id === job.company_id);
+          const companySlugFallback = (name: string | undefined) => 
+            (name || '').toLowerCase().replace(/[^a-z0-9\s]/g, '').trim().replace(/\s+/g, '-');
+          const companyData = selectedCompany 
+            ? { ...selectedCompany, url_slug: selectedCompany.url_slug || companySlugFallback(selectedCompany.name) } 
+            : (job.companies 
+                ? { ...job.companies, url_slug: job.companies.url_slug || companySlugFallback(job.companies.name) }
+                : { name: 'Gethyrd', url_slug: 'gethyrd' });
+
+          const enhanced = await enhanceJobSEO(job, companyData);
+
+          let mappedJobType = job.job_type;
+          if (enhanced.employment_type_schema) {
+            if (enhanced.employment_type_schema === 'FULL_TIME') mappedJobType = 'Full-time';
+            else if (enhanced.employment_type_schema === 'INTERN') mappedJobType = 'Full-time';
+            else if (enhanced.employment_type_schema === 'CONTRACT') mappedJobType = 'Contract';
+          }
+
+          const updatePayload: any = {
+            focus_keyword: enhanced.focus_keyword,
+            seo_title: enhanced.seo_title,
+            meta_description: enhanced.meta_description,
+            url_slug: enhanced.url_slug,
+            description: stripHtmlToPlainText(enhanced.content_html),
+            content_html: enhanced.content_html,
+            job_type: mappedJobType,
+            salary_range: enhanced.salary_display || job.salary_range,
+            experience_level: enhanced.experience_raw || job.experience_level,
+            seo_score: enhanced.seo_score,
+          };
+
+          const { error } = await supabase
+            .from('jobs')
+            .update(updatePayload)
+            .eq('id', job.id);
+
+          if (error) {
+            console.error(`[AI Enhance] Supabase error for ${job.id}:`, error);
+            failCount++;
+          } else {
+            successCount++;
+            // Immediately update local state so table reflects the new score and title in real-time
+            setJobs(prevJobs => prevJobs.map(j => j.id === job.id ? { ...j, ...updatePayload } : j));
+          }
+        } catch (err) {
+          console.error(`[AI Enhance] Error enhancing job ${job.id}:`, err);
+          failCount++;
+        } finally {
+          setEnhancingProgress(prev => ({ ...prev, current: prev.current + 1 }));
+          setEnhancingJobIds(prev => {
+            const next = new Set(prev);
+            next.delete(job.id);
+            return next;
+          });
+        }
       }
-      
+
+      showToast(`AI Enhancement finished: ${successCount} enhanced${failCount > 0 ? `, ${failCount} skipped/failed` : ''}!`, 'success');
       fetchJobs();
       fetchStats();
-      alert('Bulk SEO Enhancement completed successfully!');
-    } catch (error) {
+    } catch (error: any) {
       console.error('Bulk Enhancement Error:', error);
-      alert('Error during bulk enhancement');
+      showToast('Error during bulk enhancement: ' + (error?.message || ''), 'error');
     } finally {
       setIsBulkEnhancing(false);
+      setEnhancingJobIds(new Set());
     }
   };
 
@@ -701,37 +750,49 @@ export default function JobsQueue() {
             </p>
           </div>
           <div className="flex items-center gap-3">
-            {[
-              { icon: RefreshCcw, onClick: () => { fetchJobs(); fetchStats(); }, loading: loading, type: 'icon' },
-              { icon: FileDown, text: 'Export', type: 'button', onClick: handleExport },
-              { icon: Wand2, text: isBulkEnhancing ? `Enhancing ${enhancingProgress.current}/${enhancingProgress.total}` : 'ALL AI ENHANCE', onClick: handleBulkEnhance, disabled: isBulkEnhancing || loading || jobs.length === 0, type: 'enhance' },
-              { icon: Plus, text: 'POST NEW JOB', href: '/admin/jobs/new', type: 'primary' }
-            ].map((action, i) => (
-              <div
-                key={i}
-              >
-                {action.type === 'icon' ? (
-                  <Button variant="outline" onClick={action.onClick} className="h-11 w-11 p-0 border-gray-200 bg-white hover:bg-gray-50 transition-all rounded-xl shadow-sm">
-                    <action.icon className={cn("h-4 w-4 text-gray-600", action.loading && "animate-spin")} />
-                  </Button>
-                ) : action.type === 'enhance' ? (
-                  <Button variant="outline" onClick={action.onClick} disabled={action.disabled} className="h-11 px-5 border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 transition-all rounded-xl shadow-sm font-bold whitespace-nowrap flex items-center justify-center">
-                    {isBulkEnhancing ? <Loader2 className="mr-2 h-4 w-4 animate-spin shrink-0" /> : <action.icon className="mr-2 h-4 w-4 shrink-0" />}
-                    <span className="truncate">{action.text}</span>
-                  </Button>
-                ) : action.href ? (
-                  <Link href={action.href}>
-                    <Button className="h-11 px-6 bg-indigo-600 hover:bg-indigo-700 text-white shadow-lg shadow-indigo-100 transition-all font-black rounded-xl border-0 whitespace-nowrap flex items-center justify-center">
-                      <action.icon className="mr-2 h-4 w-4 shrink-0" /> {action.text}
-                    </Button>
-                  </Link>
-                ) : (
-                  <Button variant="outline" onClick={action.onClick} className="h-11 px-5 border-gray-200 bg-white hover:bg-gray-50 transition-all rounded-xl shadow-sm font-bold text-gray-700 whitespace-nowrap flex items-center justify-center">
-                    <action.icon className="mr-2 h-4 w-4 shrink-0" /> {action.text}
-                  </Button>
-                )}
-              </div>
-            ))}
+            <Button 
+              variant="outline" 
+              onClick={() => { fetchJobs(); fetchStats(); }} 
+              disabled={loading}
+              className="h-11 w-11 p-0 border-gray-200 bg-white hover:bg-gray-50 transition-all rounded-xl shadow-sm"
+              title="Refresh"
+            >
+              <RefreshCcw className={cn("h-4 w-4 text-gray-600", loading && "animate-spin")} />
+            </Button>
+
+            <Button 
+              variant="outline" 
+              onClick={handleExport} 
+              className="h-11 px-5 border-gray-200 bg-white hover:bg-gray-50 transition-all rounded-xl shadow-sm font-bold text-gray-700 whitespace-nowrap flex items-center justify-center"
+            >
+              <FileDown className="mr-2 h-4 w-4 shrink-0" /> Export
+            </Button>
+
+            {/* ALL AI ENHANCE Button */}
+            <Button
+              onClick={() => handleBulkEnhance()}
+              disabled={isBulkEnhancing || loading || jobs.length === 0}
+              className="h-11 px-5 bg-gradient-to-r from-indigo-600 via-purple-600 to-indigo-700 hover:from-indigo-700 hover:to-purple-700 text-white shadow-lg shadow-indigo-100 transition-all font-black rounded-xl border-0 whitespace-nowrap flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+            >
+              {isBulkEnhancing ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+                  <span>Enhancing {enhancingProgress.current}/{enhancingProgress.total}</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="h-4 w-4 text-amber-300 fill-amber-300 shrink-0" />
+                  <span>ALL AI ENHANCE</span>
+                </>
+              )}
+            </Button>
+
+            <Link href="/admin/jobs/new">
+              <Button className="h-11 px-6 bg-indigo-600 hover:bg-indigo-700 text-white shadow-lg shadow-indigo-100 transition-all font-black rounded-xl border-0 whitespace-nowrap flex items-center justify-center">
+                <Plus className="mr-2 h-4 w-4 shrink-0" /> POST NEW JOB
+              </Button>
+            </Link>
+
             {/* Restore All in Trash Button */}
             {activeTab === 'trash' && totalCount > 0 && (
               <Button
@@ -897,6 +958,16 @@ export default function JobsQueue() {
                 >
                   Clear
                 </button>
+                {activeTab !== 'trash' && (
+                  <Button
+                    onClick={() => handleBulkEnhance(Array.from(selectedIds))}
+                    disabled={isBulkEnhancing}
+                    className="h-10 px-5 bg-gradient-to-r from-indigo-600 via-purple-600 to-indigo-700 hover:from-indigo-700 hover:to-purple-700 text-white rounded-xl border-0 font-black text-xs uppercase tracking-widest flex items-center gap-2 cursor-pointer shadow-md disabled:opacity-50"
+                  >
+                    {isBulkEnhancing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4 text-amber-300 fill-amber-300" />}
+                    AI Enhance Selected ({selectedIds.size})
+                  </Button>
+                )}
                 {activeTab === 'trash' && (
                   <Button
                     onClick={handleBulkRestore}
@@ -1120,6 +1191,14 @@ export default function JobsQueue() {
                                         >
                                           {job.is_approved ? <X className="h-4 w-4 mr-3" /> : <Check className="h-4 w-4 mr-3" />}
                                           {job.is_approved ? 'Suspend Listing' : 'Approve Posting'}
+                                        </button>
+                                        <button 
+                                          onClick={() => { handleBulkEnhance([job.id]); setOpenDropdownId(null); }}
+                                          disabled={enhancingJobIds.has(job.id)}
+                                          className="flex items-center w-full px-4 py-3 text-xs font-bold text-indigo-600 hover:bg-indigo-50 rounded-xl transition-colors mb-1 disabled:opacity-50"
+                                        >
+                                          <Sparkles className="h-4 w-4 mr-3 text-indigo-500 fill-indigo-500" />
+                                          {enhancingJobIds.has(job.id) ? 'Enhancing...' : 'AI Enhance Job'}
                                         </button>
                                         <button 
                                           onClick={() => { window.open(job.apply_link, '_blank'); setOpenDropdownId(null); }}

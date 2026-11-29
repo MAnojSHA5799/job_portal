@@ -6,7 +6,7 @@ import Link from 'next/link';
 import { Card, Badge, Button, Input } from '@/components/ui';
 import { ApplyButton } from '@/components/ApplyButton';
 import { AdSenseUnit } from '@/components/AdSenseUnit';
-import { getProxiedImageUrl } from '@/lib/utils';
+import { getProxiedImageUrl, interleaveJobsByCompany } from '@/lib/utils';
 import {
   Search,
   MapPin,
@@ -407,7 +407,7 @@ function JobListingContent() {
 
   // Pagination states
   const [currentPage, setCurrentPage] = useState(1);
-  const itemsPerPage = 8;
+  const itemsPerPage = 9;
 
   // Suggestions state
   const [locationSuggestions, setLocationSuggestions] = useState<string[]>([]);
@@ -760,11 +760,12 @@ function JobListingContent() {
   const sortedJobs = useMemo(() => {
     const jobsCopy = [...filteredJobs];
     if (sortBy === 'newest') {
-      return jobsCopy.sort((a, b) => parseJobPostedDate(b) - parseJobPostedDate(a));
+      jobsCopy.sort((a, b) => parseJobPostedDate(b) - parseJobPostedDate(a));
+      return interleaveJobsByCompany(jobsCopy);
     } else if (sortBy === 'highest_salary') {
       return jobsCopy.sort((a, b) => parseSalary(b.salary_range) - parseSalary(a.salary_range));
     } else if (sortBy === 'relevant') {
-      if (!searchQuery) return jobsCopy;
+      if (!searchQuery) return interleaveJobsByCompany(jobsCopy);
       return jobsCopy.sort((a, b) => {
         const aTitleMatch = a.title.toLowerCase().includes(searchQuery.toLowerCase()) ? 2 : 0;
         const bTitleMatch = b.title.toLowerCase().includes(searchQuery.toLowerCase()) ? 2 : 0;
@@ -773,7 +774,7 @@ function JobListingContent() {
         return (bTitleMatch + bDescMatch) - (aTitleMatch + aDescMatch);
       });
     }
-    return jobsCopy;
+    return interleaveJobsByCompany(jobsCopy);
   }, [filteredJobs, sortBy, searchQuery]);
 
   const totalPages = Math.ceil(sortedJobs.length / itemsPerPage);
@@ -1645,9 +1646,10 @@ function JobListingContent() {
                         animate={{ opacity: 1, y: 0 }}
                         exit={{ opacity: 0, scale: 0.95 }}
                         layout
+                        className="h-full flex flex-col"
                       >
-                        <Link href={`/jobs/${job.url_slug || job.id}`} target="_blank">
-                          <Card className="p-5 border border-gray-100 shadow-sm hover:shadow-md transition-all rounded-2xl bg-white relative group cursor-pointer h-full flex flex-col justify-between">
+                        <Link href={`/jobs/${job.url_slug || job.id}`} target="_blank" className="h-full block flex flex-col flex-1">
+                          <Card className="p-5 border border-gray-100 shadow-sm hover:shadow-md transition-all rounded-2xl bg-white relative group cursor-pointer h-full flex flex-col justify-between flex-1">
                             <div>
                               <div className="flex items-start justify-between mb-4">
                                 <div className="flex items-start gap-4">
@@ -1710,24 +1712,6 @@ function JobListingContent() {
                           </Card>
                         </Link>
                       </motion.div>
-                      
-                      {/* AdSense Job List 1 (after 1st job) */}
-                      {i === 0 && adsensePublisherId && adsenseSlots.slot1 && (
-                        <AdSenseUnit
-                          publisherId={adsensePublisherId}
-                          slotId={adsenseSlots.slot1}
-                          className="col-span-full w-full my-1 relative"
-                        />
-                      )}
-
-                      {/* AdSense Job List 2 (after 5th job) */}
-                      {i === 4 && adsensePublisherId && adsenseSlots.slot2 && (
-                        <AdSenseUnit
-                          publisherId={adsensePublisherId}
-                          slotId={adsenseSlots.slot2}
-                          className="col-span-full w-full my-1 relative"
-                        />
-                      )}
                     </React.Fragment>
                   ))}
                 </AnimatePresence>
