@@ -3,13 +3,18 @@ const { chromium } = require('playwright');
 const { createClient } = require('@supabase/supabase-js');
 const fs = require('fs');
 const MAX_JOBS = Infinity;
+const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
 // ════════════════════════════════════════════════════════════════════════════
-// 🔐  SUPABASE CONFIG
+// 🔐  DATABASE CONFIG (Self-hosted PostgreSQL via PostgREST)
 // ════════════════════════════════════════════════════════════════════════════
-const SUPABASE_URL = process.env.SUPABASE_URL || 'https://jwmjqlgoettrifzskrtw.supabase.co';
-const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY || 'sb_publishable_TsvJQ_BFV2z_8ka9KPBvCw_kccW-bJi';
+const SUPABASE_URL = process.env.SUPABASE_URL || (fs.existsSync('/www/server') ? 'http://127.0.0.1:5430' : 'https://hiringstores.com/api-db');
+// Hardcoded PostgREST JWT — do NOT use env var (env may have invalid/non-JWT value)
+const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoicG9zdGdyZXMiLCJpc3MiOiJwb3N0Z3Jlc3QifQ.wtAlMG7rKlnjr7Kk-YAuWG1y8au6d11FZajGeH3943U';
 const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+if (supabase.rest) {
+  supabase.rest.url = SUPABASE_URL.replace(/\/$/, '');
+}
 
 // ════════════════════════════════════════════════════════════════════════════
 // ⚙️  FILTERS — CLI se base64 encoded JSON aata hai
@@ -126,14 +131,14 @@ let currentExistingLinks = new Set();
           .from('scraper_urls')
           .select('id')
           .eq('url', targetUrl)
-          .single();
+          .limit(1);
 
-        if (!existing) {
+        if (!existing || existing.length === 0) {
           await supabase.from('scraper_urls').insert([{ url: targetUrl, is_active: true }]);
           console.log(`📝 Added new target URL to database: ${targetUrl}`);
         }
       } catch (err) {
-        // Ignore errors for single() if not found, or other minor db issues
+        // Ignore minor db issues
       }
     } else {
       const { data: targetUrls, error: urlsError } = await supabase
@@ -195,6 +200,8 @@ let currentExistingLinks = new Set();
       'sec-ch-ua-platform': '"macOS"',
     }
   });
+
+
   await context.addInitScript(() => {
     Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
   });
@@ -215,9 +222,8 @@ let currentExistingLinks = new Set();
       const { data: newLog } = await supabase
         .from('scraper_logs')
         .insert([{ status: 'running', jobs_found: 0, error_message: listingUrl }])
-        .select('id')
-        .single();
-      runLogId = newLog?.id;
+        .select('id');
+      runLogId = (newLog && newLog[0]) ? newLog[0].id : null;
 
       // ── URL se ATS type detect karo ───────────────────────────────────
       let type = detectTypeFromUrl(listingUrl);
@@ -284,7 +290,7 @@ let currentExistingLinks = new Set();
       else if (type === 'jabil') { await scrapeJabil(page, context, listingUrl, jobsBatch); }
       else if (type === 'bp') { await scrapeBp(page, context, listingUrl, jobsBatch); }
       else if (type === 'titan') { await scrapeTitan(page, context, listingUrl, jobsBatch); }
-      else if (type === 'regalrexnord') { await scrapeRegalRexnordAllPages(page, context, jobsBatch); }
+      else if (type === 'regalrexnord') { await page.waitForSelector('.card.card-job', { timeout: 25000 }).catch(() => { }); await scrapeRegalRexnordAllPages(page, context, jobsBatch); }
       else if (type === 'se') { await scrapeSeAllPages(page, context, listingUrl, jobsBatch); }
       else if (type === 'ramboll') { await scrapeRamboll(page, context, listingUrl, jobsBatch); }
       else if (type === 'zohorecruit') { await scrapeZohoRecruit(page, context, listingUrl, jobsBatch); }
@@ -396,6 +402,8 @@ function cleanLocation(loc = '') {
   if (!loc) return 'Not Found';
 
   let cleaned = loc.trim();
+  // Strip leading "Location:" label (e.g. Godrej: "Location:\nMumbai, Maharashtra, India")
+  cleaned = cleaned.replace(/^Location:\s*/i, '').trim();
   // "Job Segment: ..." and everything after it — strip it completely
   cleaned = cleaned.replace(/[\s,;|-]*Job Segment:.*$/is, '').trim();
   // Remove trailing postal/zip code if attached (e.g. ", 248001" or ", 122100")
@@ -409,6 +417,7 @@ function cleanLocation(loc = '') {
 
   for (const line of lines) {
     if (/^Job Segment:/i.test(line)) continue;
+    if (/^Location:/i.test(line)) continue;  // skip bare "Location:" label lines
     if (line.length < 2) continue;
     return line.replace(/[\s,;|-]*Job Segment:.*$/i, '').replace(/,\s*\d{5,6}\s*$/, '').replace(/[,\s]+$/, '').trim();
   }
@@ -721,21 +730,42 @@ async function filterAndSaveJobs(jobs, sourceUrl, runLogId) {
 async function getOrCreateCompany(name) {
   if (!name || name === 'Not Found') return null;
   const cleanName = name.split('|')[0].split('-')[0].split('–')[0].trim();
+  if (!cleanName || /^\d+$/.test(cleanName)) return null;
 
-  const { data: existing } = await supabase
+  // Try finding existing company first
+  const { data: existingList } = await supabase
     .from('companies')
     .select('id')
     .ilike('name', cleanName)
-    .single();
-  if (existing) return existing.id;
+    .limit(1);
 
+  if (existingList && existingList.length > 0) {
+    return existingList[0].id;
+  }
+
+  // Create new if not found
   const { data: created, error } = await supabase
     .from('companies')
     .insert([{ name: cleanName, industry: 'Technology' }])
+    .select('id');
+
+  if (created && created.length > 0) {
+    return created[0].id;
+  }
+
+  // If insert failed due to conflict, re-fetch
+  const { data: retryList } = await supabase
+    .from('companies')
     .select('id')
-    .single();
-  if (error) { console.error(`❌ Company Error (${cleanName}):`, error.message); return null; }
-  return created.id;
+    .ilike('name', cleanName)
+    .limit(1);
+
+  if (retryList && retryList.length > 0) {
+    return retryList[0].id;
+  }
+
+  if (error) console.error(`❌ Company Error (${cleanName}):`, error.message || error);
+  return null;
 }
 
 
@@ -1084,14 +1114,15 @@ async function scrapeAtherEnergy(page, context, listingUrl, results) {
 
   try {
     // Ather Energy uses Cloudflare Turnstile/Bot Management which blocks standard headless Chromium.
-    // We launch a non-headless Chromium window specifically for Ather Energy to bypass Cloudflare.
+    // Using headless: true with stealth args for server compatibility (no X display available).
     console.log('  🛡️ Launching stealth browser for Ather Energy Cloudflare bypass...');
     dedicatedBrowser = await chromium.launch({
-      headless: false,
+      headless: true,
       args: [
         '--no-sandbox',
         '--disable-setuid-sandbox',
-        '--disable-blink-features=AutomationControlled'
+        '--disable-blink-features=AutomationControlled',
+        '--headless=new'
       ]
     });
     activeContext = await dedicatedBrowser.newContext({
@@ -1735,18 +1766,45 @@ async function scrapeCaterpillarAllPages(firstPage, context, results) {
 // 🟢  Regal Rexnord Careers
 // ════════════════════════════════════════════════════════════════════════════
 async function scrapeRegalRexnordAllPages(firstPage, context, results) {
-  // careers.regalrexnord.com/en/jobs/?search=…&country=…&pagesize=20
-  //   • Numbered pager driven by ?page=N (page 1 = no param). We walk
-  //     page=1,2,3,… until the running count reaches "of N matching jobs".
-  //   • applyLink = the per-job /en/jobs/<id>/<slug>/ url — careers.regalrexnord.com
-  //     is already in the swap list in visitDetailPage.
-  const baseUrl = firstPage.url();
+  // careers.regalrexnord.com — Phenom People ATS (behind Cloudflare)
+  // Strategy: Wait for Cloudflare to clear, then scrape DOM.
+  const rawUrl = firstPage.url();
+  const baseUrl = rawUrl.split('#')[0];
+
   const mkPageUrl = (n) => {
     const u = new URL(baseUrl);
     if (n <= 1) u.searchParams.delete('page'); else u.searchParams.set('page', String(n));
     u.hash = 'results';
     return u.href;
   };
+
+  // ── Wait for Cloudflare challenge to pass ──────────────────────────────
+  const waitForCfClear = async (pg, timeoutMs = 30000) => {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      const title = await pg.title().catch(() => '');
+      if (!title.toLowerCase().includes('just a moment') && !title.toLowerCase().includes('checking your')) {
+        return true; // CF cleared
+      }
+      console.log(`  ⏳ RegalRexnord: Cloudflare challenge active ("${title}"), waiting...`);
+      await pg.waitForTimeout(3000);
+    }
+    return false;
+  };
+
+  // ── Navigate page 1 with CF wait ──────────────────────────────────────
+  console.log(`  🌐 RegalRexnord: loading page with Cloudflare bypass wait...`);
+  await firstPage.goto(mkPageUrl(1), { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => { });
+  await firstPage.waitForTimeout(5000);
+  const cfCleared = await waitForCfClear(firstPage, 40000);
+  if (!cfCleared) {
+    console.log(`  ❌ RegalRexnord: Cloudflare challenge did not clear — 0 jobs`);
+    return;
+  }
+
+  // ── Wait for job cards to render ──────────────────────────────────────
+  await firstPage.waitForSelector('.card.card-job', { timeout: 25000 }).catch(() => { });
+  await firstPage.waitForTimeout(2000);
 
   const extractPage = (pg) => pg.evaluate(() => {
     const frag = (li) => {
@@ -6552,7 +6610,7 @@ async function visitDetailPage(context, job, source, results, extra = {}) {
     }
 
     // Cleanup: If title is generic or matches company name, use the listing title
-    const genericTitles = ['job detail', 'job details', 'job detail page', 'job details page', 'careers', 'career', 'job description', 'job opportunities', 'tesla', 'blue star', 'careers at mphasis', 'araymond', 'a. raymond', 'a.raymond', 'ingersoll rand', 'dzconnex', 'single position', 'mainpage.jobdetailspage', 'welcome to tüv süd group job portal!', 'welcome to tuv sud group job portal!', 'jobs - continental', 'continental'];
+    const genericTitles = ['job detail', 'job details', 'job detail page', 'job details page', 'careers', 'career', 'job description', 'job opportunities', 'tesla', 'blue star', 'careers at mphasis', 'araymond', 'a. raymond', 'a.raymond', 'ingersoll rand', 'dzconnex', 'single position', 'mainpage.jobdetailspage', 'welcome to tüv süd group job portal!', 'welcome to tuv sud group job portal!', 'jobs - continental', 'continental', 'search carrier jobs'];
     let finalTitle = details.title;
     let finalCompanyTemp = (extra.company && extra.company !== 'Not Found') ? extra.company : (details.company !== 'Not Found' ? details.company : extractFallbackCompany(job.detailUrl));
     const titleLower = (finalTitle || '').toLowerCase();
@@ -6608,7 +6666,9 @@ async function visitDetailPage(context, job, source, results, extra = {}) {
     }
 
     let finalCompany = (extra.company && extra.company !== 'Not Found') ? extra.company : (details.company !== 'Not Found' ? details.company : extractFallbackCompany(job.detailUrl));
-    if (job.detailUrl.includes('join.cnh.com')) {
+    if (job.detailUrl.includes('asianpaints.com') || (extra.sourceUrl && extra.sourceUrl.includes('asianpaints.com'))) {
+      finalCompany = 'Asian Paints';
+    } else if (job.detailUrl.includes('join.cnh.com')) {
       finalCompany = 'CNH';
     } else if (job.detailUrl.includes('jobs.tuvsud.com')) {
       finalCompany = 'TÜV SÜD';
@@ -6663,6 +6723,8 @@ async function visitDetailPage(context, job, source, results, extra = {}) {
       else if (job.detailUrl.includes('technipfmc.com')) finalCompany = 'TechnipFMC';
       else if (job.detailUrl.includes('tataconsumer.com')) finalCompany = 'Tata Consumer';
       else finalCompany = extractFallbackCompany(job.detailUrl);
+    } else if (/^\d+$/.test(finalCompany.trim())) {
+      finalCompany = extractFallbackCompany(job.detailUrl);
     }
 
     const isSwapped = source === 'kbr' || source === 'worley' || source === 'se' || source === 'smartrecruiters' || source === 'turbohire' || job.detailUrl.includes('careers.kbr.com') || job.detailUrl.includes('jobs.worley.com') || job.detailUrl.includes('careers.se.com') || job.detailUrl.includes('smartrecruiters.com') || job.detailUrl.includes('turbohire.co');
@@ -9590,7 +9652,7 @@ async function scrapeTtcPortals(page, context, listingUrl, results) {
 
   try {
     dedicatedBrowser = await chromium.launch({
-      headless: false,
+      headless: true,
       args: [
         '--headless=new',
         '--no-sandbox',
@@ -10826,93 +10888,176 @@ async function scrapeBharatWireRopes(page, context, listingUrl, results) {
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// 🚗  GENERAL MOTORS (search-careers.gm.com)
+// 🚗  GENERAL MOTORS — Workday API + browser fallback
 // ════════════════════════════════════════════════════════════════════════════
 async function scrapeGm(page, context, listingUrl, results) {
   console.log('  📄 General Motors (GM) listing...');
 
-  const jobMap = new Map();
-  let pageNum = 1;
-  let currentUrl = listingUrl;
-
-  while (true) {
-    await page.goto(currentUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
-    await page.waitForSelector('.card.card-job, #js-job-search-results', { timeout: 15000 }).catch(() => { });
-    await page.waitForTimeout(2000);
-
-    const currentBatch = await page.evaluate(() => {
-      const cards = Array.from(document.querySelectorAll('.card.card-job, #js-job-search-results .card'));
-      return cards.map(card => {
-        const a = card.querySelector('a.stretched-link, h2.card-title a, a[href*="/jobs/"]');
-        if (!a) return null;
-
-        const title = a.innerText?.trim();
-        if (!title) return null;
-
-        let href = a.getAttribute('href') || '';
-        if (!href.startsWith('http')) {
-          href = new URL(href, window.location.origin).href;
-        }
-
-        const metaLis = Array.from(card.querySelectorAll('.job-meta li, .list-inline-item'));
-        let department = '';
-        let location = 'Not Found';
-
-        for (const li of metaLis) {
-          const text = li.innerText.trim();
-          if (text.toLowerCase().includes('karnātaka') || text.toLowerCase().includes('bengaluru') || text.toLowerCase().includes('india') || text.includes(',')) {
-            location = text;
-          } else if (text) {
-            department = text;
-          }
-        }
-
-        const idMatch = href.match(/\/jobs\/(jr-\d+|[a-zA-Z0-9_-]+)\//i);
-        const jobId = idMatch ? idMatch[1] : 'Not Found';
-
-        return {
-          title,
-          location: location || 'Not Found',
-          department,
-          date: 'Not Found',
-          jobId,
-          detailUrl: href,
-          applyLink: href,
-          company: 'General Motors'
-        };
-      }).filter(j => j && j.title && j.detailUrl);
-    });
-
-    if (currentBatch.length === 0) break;
-
-    let newCount = 0;
-    for (const j of currentBatch) {
-      if (!jobMap.has(j.detailUrl)) {
-        jobMap.set(j.detailUrl, j);
-        newCount++;
+  // ── Helper: fetch with retry on 429 ──────────────────────────────────────
+  const fetchWithRetry = async (url, opts = {}, retries = 3) => {
+    for (let attempt = 1; attempt <= retries; attempt++) {
+      const res = await fetch(url, opts);
+      if (res.status === 429) {
+        const wait = attempt * 8000; // 8s, 16s, 24s
+        console.log(`  ⏳ GM API 429 rate-limit — waiting ${wait / 1000}s (attempt ${attempt}/${retries})...`);
+        await delay(wait);
+        continue;
       }
+      return res;
+    }
+    return null; // all retries exhausted
+  };
+
+  // ── 1. Workday REST API (no Cloudflare) ──────────────────────────────────
+  let apiSuccess = false;
+  try {
+    console.log(`  🌐 Querying General Motors Workday API...`);
+
+    let offset = 0;
+    const limit = 20;
+    let totalCollected = 0;
+    const MAX_GM_JOBS = 500;
+
+    while (totalCollected < MAX_GM_JOBS && results.length < MAX_JOBS) {
+      const payload = { appliedFacets: {}, limit, offset, searchText: '' };
+
+      const res = await fetchWithRetry(
+        'https://generalmotors.wd5.myworkdayjobs.com/wday/cxs/generalmotors/Careers_GM/jobs',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+            'Referer': 'https://generalmotors.wd5.myworkdayjobs.com/en-US/Careers_GM',
+            'Origin': 'https://generalmotors.wd5.myworkdayjobs.com'
+          },
+          body: JSON.stringify(payload)
+        }
+      );
+
+      if (!res || !res.ok) {
+        console.warn(`  ⚠️ GM Workday API failed (status: ${res?.status}). Switching to browser fallback...`);
+        break;
+      }
+
+      const data = await res.json();
+      const jobPostings = data.jobPostings || [];
+      if (jobPostings.length === 0) break;
+
+      for (const jp of jobPostings) {
+        if (results.length >= MAX_JOBS) break;
+
+        const detailUrl = `https://generalmotors.wd5.myworkdayjobs.com/en-US/Careers_GM${jp.externalPath}`;
+        const location = jp.locationsText || 'United States';
+
+        // Fetch description from Workday detail API
+        let description = '';
+        try {
+          const dRes = await fetchWithRetry(
+            `https://generalmotors.wd5.myworkdayjobs.com/wday/cxs/generalmotors/Careers_GM${jp.externalPath}`,
+            { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' } },
+            2
+          );
+          if (dRes && dRes.ok) {
+            const dData = await dRes.json();
+            description = (dData.jobPostingInfo?.jobDescription || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+          }
+        } catch (e) { }
+
+        results.push({
+          title: jp.title,
+          location,
+          company: 'General Motors',
+          date: jp.postedOn ? jp.postedOn.replace(/^posted on\s*/i, '').trim() : 'Not Found',
+          description: description || `${jp.title} at General Motors in ${location}.`,
+          applyLink: detailUrl,
+          detailUrl,
+          experience: description.match(/(\d+\+?\s*(years|yrs|year))/i)?.[0] || 'Not Found',
+          salary: 'Not Available',
+          jobId: jp.bulletFields?.[0] || 'Not Found',
+          source: 'gm'
+        });
+        if (typeof saveJobsNow === 'function') saveJobsNow(results);
+        console.log(`    🔎 ${jp.title} (${location})`);
+        totalCollected++;
+      }
+
+      offset += limit;
+      if (offset >= (data.total || 0)) break;
+      await delay(500);
     }
 
-    console.log(`     ↳ Page ${pageNum}: ${currentBatch.length} visible, ${jobMap.size} total collected...`);
+    if (totalCollected > 0) {
+      console.log(`  ✅ GM Workday API done — ${totalCollected} jobs`);
+      apiSuccess = true;
+      return;
+    }
+  } catch (err) {
+    console.warn(`  ⚠️ GM API error: ${err.message}`);
+  }
 
-    if (newCount === 0) break;
+  if (apiSuccess) return;
 
-    const nextHref = await page.evaluate(() => {
-      const nextBtn = document.querySelector('.pagination a[rel="next"], .pagination li.next a, a[aria-label="Next"], .pagination li:last-child a');
-      if (nextBtn && !nextBtn.parentElement?.classList.contains('disabled') && nextBtn.href && !nextBtn.href.endsWith('#')) {
-        return nextBtn.href;
-      }
-      return null;
+  // ── 2. Browser fallback — go directly to Workday (no Cloudflare!) ─────────
+  console.log(`  🌐 GM browser fallback → Workday site directly...`);
+  const wdUrl = 'https://generalmotors.wd5.myworkdayjobs.com/en-US/Careers_GM';
+
+  const jobMap = new Map();
+  let pageNum = 1;
+
+  await page.goto(wdUrl, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => { });
+  await page.waitForTimeout(5000);
+
+  while (true) {
+    console.log(`  📄 GM Workday browser page ${pageNum}...`);
+
+    // Wait for job cards
+    await page.waitForSelector('[data-automation-id="jobTitle"]', { timeout: 20000 }).catch(() => { });
+    await page.waitForTimeout(2000);
+
+    const batch = await page.evaluate(() => {
+      const rows = [...document.querySelectorAll('li[class*="css-"] [data-automation-id="jobTitle"], [data-automation-id="jobPostingsList"] li')];
+      return rows.map(el => {
+        const anchor = el.closest('a') || el.querySelector('a');
+        const titleEl = el.matches('[data-automation-id="jobTitle"]') ? el : el.querySelector('[data-automation-id="jobTitle"]');
+        if (!titleEl || !anchor) return null;
+        const href = anchor.href || '';
+        if (!href.includes('myworkdayjobs.com')) return null;
+        return {
+          title: titleEl.innerText?.trim() || 'Not Found',
+          detailUrl: href,
+          applyLink: href,
+          location: el.closest('li')?.querySelector('[data-automation-id="locations"]')?.innerText?.trim() || 'United States',
+          company: 'General Motors',
+          date: 'Not Found',
+          jobId: href.match(/\/([A-Z0-9_-]+)$/)?.[1] || 'Not Found'
+        };
+      }).filter(j => j && j.title !== 'Not Found' && j.detailUrl);
     });
 
-    if (!nextHref || nextHref === currentUrl) break;
+    let newCount = 0;
+    for (const j of batch) {
+      if (!jobMap.has(j.detailUrl)) { jobMap.set(j.detailUrl, j); newCount++; }
+    }
+    console.log(`     ↳ Page ${pageNum}: ${batch.length} jobs, ${newCount} new (${jobMap.size} total)`);
 
-    currentUrl = nextHref;
+    if (newCount === 0 || batch.length === 0) break;
+
+    // Next page
+    const hasNext = await page.evaluate(() => {
+      const btn = document.querySelector('[data-uxi-element-id="next"] button, button[aria-label="next"], [aria-label="Go to Next Page"]');
+      if (btn && !btn.disabled) { btn.click(); return true; }
+      return false;
+    });
+    if (!hasNext) break;
+
+    await page.waitForTimeout(4000);
     pageNum++;
   }
 
-  const jobList = Array.from(jobMap.values());
-  console.log(`  ✅ General Motors listing completed — total ${jobList.length} jobs collected`);
+  const jobList = [...jobMap.values()];
+  console.log(`  ✅ GM browser done — ${jobList.length} jobs`);
 
   for (const job of jobList) {
     if (results.length >= MAX_JOBS) break;
@@ -10920,8 +11065,6 @@ async function scrapeGm(page, context, listingUrl, results) {
     await delay(400);
   }
 }
-
-const delay = (ms) => new Promise(r => setTimeout(r, ms));
 
 async function scrapeKiaIndia(page, context, listingUrl, results) {
   console.log(`\n🚗 Scraping Kia India...`);
