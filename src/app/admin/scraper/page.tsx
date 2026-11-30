@@ -87,8 +87,13 @@ export default function ScraperManager() {
     return new Date(d.getTime() - offset * 60 * 1000).toISOString().split('T')[0];
   };
 
+  const getDefaultStart = () => {
+    const d = new Date();
+    d.setDate(d.getDate() - 7);
+    return getLocalDateString(d);
+  };
   const [dateRange, setDateRange] = useState({
-    start: getLocalDateString(new Date()),
+    start: getDefaultStart(),
     end: getLocalDateString(new Date())
   });
 
